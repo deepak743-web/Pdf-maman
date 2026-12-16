@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PDF Maman</title>
+<meta name="claude:search" content="A PDF compressor that shrinks a PDF file in the browser. Pick a file, choose how strong the compression is, then save the smaller copy.">
+<style>
+:root{--bg:#f5f3f1;--card:#fff;--ink:#00265f;--mute:#4a5878;--accent:#004cbe;--on:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#001236;--card:#00265f;--ink:#fff;--mute:#c8baae;--accent:#ff9c00;--on:#00265f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#001236;--card:#00265f;--ink:#fff;--mute:#c8baae;--accent:#ff9c00;--on:#00265f;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:30rem;margin:auto;padding:1.5rem 1rem}
+h1{font-size:2rem;margin:0 0 .25rem;letter-spacing:-.02em;background:#00265f;color:#fff;padding:1rem;border-radius:14px;border-bottom:6px solid #ff9c00}
+p{color:var(--mute);margin:.5rem 0}
+.card{background:var(--card);border-radius:14px;padding:1rem;margin-top:1rem}
+label{display:block;font-weight:600;margin-bottom:.4rem}
+input,select{width:100%;font:inherit;color:var(--ink);background:var(--card);box-sizing:border-box;margin-bottom:1rem}
+select{padding:.6rem;border:1px solid var(--mute);border-radius:8px}
+button{width:100%;font:inherit;font-weight:700;padding:.85rem;border:0;border-radius:10px;background:var(--accent);color:var(--on)}
+button:disabled{opacity:.5}
+button+button{margin-top:.5rem}
+.card button+button{background:none;color:var(--accent);border:1px solid var(--accent)}
+.pages{max-height:60vh;overflow:auto;margin-top:.75rem}
+.pages img{display:block;width:100%;margin-bottom:.5rem;border:1px solid var(--mute)}
+h2{font-size:1rem;margin:0;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+<h1>PDF Maman</h1>
+<p>Free, no ads, no limits. Your file stays on your device.</p>
+<div class="card">
+<label for="file">Your PDFs</label>
+<input id="file" type="file" multiple accept="application/pdf,.pdf">
+<label for="level">Compression</label>
+<select id="level">
+<option value="2,0.75">Light (best quality)</option>
+<option value="1.5,0.6" selected>Medium</option>
+<option value="1,0.45">Strong (smallest file)</option>
+</select>
+<button id="go" disabled>Compress</button>
+<p id="status" role="status"></p>
+</div>
+<div id="results"></div>
+<p>Pages are saved as images, so text in the new copy can’t be selected or searched, and links stop working. Keep your original.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const size=n=>n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB';
+let downloads=null;
+if(window.claude&&claude.use)claude.use('downloads').then(d=>downloads=d);
+const el=(t,text,parent)=>{const e=document.createElement(t);e.textContent=text;parent.append(e);return e};
+const reset=()=>{$('results').textContent=''};
+$('file').onchange=()=>{const l=[...$('file').files];reset();$('go').disabled=!l.length;$('status').textContent=l.length?l.length+(l.length>1?' files, ':' file, ')+size(l.reduce((a,f)=>a+f.size,0)):''};
+$('level').onchange=reset;
+async function squeeze(f,scale,q,progress){
+  const src=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
+  const c=document.createElement('canvas'),pages=[];let doc;
+  for(let i=1;i<=src.numPages;i++){
+    progress(i,src.numPages);
+    const page=await src.getPage(i),base=page.getViewport({scale:1});
+    const vp=page.getViewport({scale:Math.min(scale,3000/Math.max(base.width,base.height))});
+    c.width=vp.width;c.height=vp.height;
+    const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
+    await page.render({canvasContext:ctx,viewport:vp}).promise;
+    const dim=[base.width,base.height],o=base.width>base.height?'l':'p';
+    if(doc)doc.addPage(dim,o);else doc=new jspdf.jsPDF({unit:'pt',format:dim,orientation:o,compress:true});
+    const img=c.toDataURL('image/jpeg',q);pages.push(img);
+    doc.addImage(img,'JPEG',0,0,base.width,base.height);
+    page.cleanup();
+  }
+  await src.destroy();
+  return {blob:doc.output('blob'),pages};
+}
+function show(f,r,card){
+  if(r.blob.size>=f.size){el('p','This setting didn’t make it smaller. Try Strong, or keep the original.',card);return}
+  el('p',size(f.size)+' → '+size(r.blob.size)+' ('+Math.round((1-r.blob.size/f.size)*100)+'% smaller)',card);
+  const view=el('button','Preview',card),save=el('button','Save',card),box=el('div','',card),note=el('p','',card);
+  box.className='pages';box.hidden=true;
+  view.onclick=()=>{
+    if(!box.children.length)r.pages.forEach((src,i)=>{const im=el('img','',box);im.loading='lazy';im.alt='Page '+(i+1);im.src=src});
+    box.hidden=!box.hidden;view.textContent=box.hidden?'Preview':'Hide preview';
+  };
+  const name=f.name.replace(/\.pdf$/i,'')+'-small.pdf';
+  save.onclick=async()=>{
+    note.textContent='';
+    try{
+      if(downloads)await downloads.save({filename:name,data:r.blob});
+      else{const a=document.createElement('a');a.href=URL.createObjectURL(r.blob);a.download=name;a.click()}
+    }catch(e){note.textContent='The file wasn’t saved. Tap Save to try again.'}
+  };
+}
+$('go').onclick=async()=>{
+  const list=[...$('file').files],[scale,q]=$('level').value.split(',').map(Number),st=$('status');
+  const lock=v=>['go','file','level'].forEach(i=>$(i).disabled=v);
+  lock(true);reset();
+  for(const [n,f] of list.entries()){
+    const card=el('div','',$('results'));card.className='card';el('h2',f.name,card);
+    try{show(f,await squeeze(f,scale,q,(i,t)=>st.textContent='File '+(n+1)+' of '+list.length+', page '+i+' of '+t+'…'),card)}
+    catch(e){el('p',e&&e.name==='PasswordException'?'This PDF is password-protected. Remove the password and try again.':'Couldn’t compress this file. Check that it’s a valid PDF, or try a smaller one.',card)}
+  }
+  st.textContent='Done.';lock(false);
+};
+</script>
+</body>
+</html>
